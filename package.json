@@ -13,6 +13,7 @@
   "dependencies": {
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
+    "@vercel/analytics": "^2.0.1",
     "mintlify": "^4.2.506",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
