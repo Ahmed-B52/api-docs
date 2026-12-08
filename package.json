@@ -13,14 +13,16 @@
   "dependencies": {
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
-    "mintlify": "^4.2.506",
-    "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "mintlify": "^4.3.148",
+    "react": "19.2.3",
+    "react-dom": "19.2.3"
   },
   "devDependencies": {
     "sucrase": "^3.34.0"
   },
   "resolutions": {
+    "**/react": "19.2.3",
+    "**/react-dom": "19.2.3",
     "axios": "^1.15.0",
     "form-data": "^4.0.4",
     "basic-ftp": "^5.2.2",
