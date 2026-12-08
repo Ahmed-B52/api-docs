@@ -1,0 +1,318 @@
+---
+title: Self-Hosting Open Models
+description: "Run open-weight models on your own hardware with Ollama, llama.cpp, or vLLM, and route between local models and Venice through one OpenAI-compatible client."
+"og:title": "Self-Hosting Open Models | Venice API Docs"
+"og:description": "Run open-weight models locally with Ollama, llama.cpp, or vLLM and combine them with the Venice API"
+---
+
+Open-weight models can run entirely on hardware you control. Ollama, llama.cpp, and vLLM all expose an **OpenAI-compatible API**, and so does Venice. You can write your app once and point it at a local server, at Venice, or at both.
+
+<CardGroup cols={3}>
+  <Card title="Your Hardware" icon="server">
+    Prompts and outputs never leave your machine
+  </Card>
+  <Card title="One API Shape" icon="plug">
+    The same OpenAI-compatible client works locally and on Venice
+  </Card>
+  <Card title="Hybrid Routing" icon="arrows-shuffle">
+    Use local models for routine work and Venice for larger models
+  </Card>
+</CardGroup>
+
+---
+
+## When to self-host
+
+| Self-host when you need | Use Venice when you need |
+|-------------------------|--------------------------|
+| Fully offline or air-gapped operation | Large frontier-scale open models without buying GPUs |
+| Fixed hardware cost for steady, high-volume workloads | Image, video, audio, and embeddings from one API |
+| Custom fine-tunes or quantizations | Zero setup, maintenance, or capacity planning |
+| Full control over the model version | Private inference without running your own servers |
+
+Many teams use both: a small local model for drafts, classification, and autocomplete, and Venice for heavier reasoning or media generation.
+
+---
+
+## Choose your hardware
+
+Memory is the main constraint. As a rough estimate, a model needs:
+
+$$\text{memory (GB)} \approx \text{parameters (billions)} \times \text{bytes per parameter} \times 1.2$$
+
+The extra 20% covers the KV cache and runtime overhead at moderate context lengths. Long contexts need more.
+
+| Precision | Bytes per parameter | 8B model | 32B model | 70B model |
+|-----------|--------------------|----------|-----------|-----------|
+| FP16 / BF16 | 2 | ~19 GB | ~77 GB | ~168 GB |
+| 8-bit (Q8) | 1 | ~10 GB | ~38 GB | ~84 GB |
+| 4-bit (Q4) | ~0.55 | ~5 GB | ~21 GB | ~46 GB |
+
+<Tip>
+4-bit quantized models (GGUF `Q4_K_M` or AWQ/GPTQ) are the usual starting point. They cut memory roughly 4x compared with FP16 and lose relatively little quality on most tasks.
+</Tip>
+
+Typical starting points:
+
+- **Laptop or desktop (16 GB RAM / 8 GB VRAM):** 7–8B models at 4-bit
+- **Apple Silicon (32–64 GB unified memory):** up to ~32B models at 4-bit
+- **Single 24 GB GPU:** 8B at FP16, or up to ~32B at 4-bit
+- **Multi-GPU server (2–8x 80 GB):** 70B+ models at FP16 with vLLM tensor parallelism
+
+---
+
+## Pick a runtime
+
+| Runtime | Best for | Model format | Default endpoint |
+|---------|----------|--------------|------------------|
+| [Ollama](https://ollama.com) | Fastest setup on a laptop or desktop | GGUF (managed for you) | `http://localhost:11434/v1` |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | Lightweight, portable, CPU + GPU, full control | GGUF | `http://localhost:8080/v1` |
+| [vLLM](https://docs.vllm.ai) | High-throughput serving to many users on NVIDIA/AMD GPUs | Hugging Face safetensors, AWQ, GPTQ | `http://localhost:8000/v1` |
+
+---
+
+## Run a model
+
+<Tabs>
+  <Tab title="Ollama">
+    <Steps>
+      <Step title="Install Ollama">
+        Download it from [ollama.com/download](https://ollama.com/download), or on Linux:
+
+        ```bash
+        curl -fsSL https://ollama.com/install.sh | sh
+        ```
+      </Step>
+
+      <Step title="Pull and test a model">
+        ```bash
+        ollama pull llama3.1:8b
+        ollama run llama3.1:8b "Explain KV caching in one paragraph."
+        ```
+
+        Browse other models in the [Ollama library](https://ollama.com/library).
+      </Step>
+
+      <Step title="Call the OpenAI-compatible API">
+        The Ollama app and `ollama serve` listen on port `11434`.
+
+        ```bash
+        curl http://localhost:11434/v1/chat/completions \
+          -H "Content-Type: application/json" \
+          -d '{
+            "model": "llama3.1:8b",
+            "messages": [{"role": "user", "content": "Hello!"}]
+          }'
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+
+  <Tab title="llama.cpp">
+    <Steps>
+      <Step title="Install llama.cpp">
+        Install a prebuilt binary with a package manager, or build from source for your GPU backend:
+
+        ```bash
+        # macOS / Linux with Homebrew
+        brew install llama.cpp
+        ```
+
+        See the [build guide](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md) for CUDA, Metal, Vulkan, and ROCm builds.
+      </Step>
+
+      <Step title="Start the server">
+        `llama-server` can download a GGUF directly from Hugging Face with `-hf`:
+
+        ```bash
+        llama-server \
+          -hf bartowski/Meta-Llama-3.1-8B-Instruct-GGUF:Q4_K_M \
+          --port 8080 \
+          -c 8192 \
+          -ngl 99
+        ```
+
+        `-c` sets the context length and `-ngl 99` offloads all layers to the GPU. To use a local file instead, pass `-m ./model.gguf`.
+      </Step>
+
+      <Step title="Call the OpenAI-compatible API">
+        ```bash
+        curl http://localhost:8080/v1/chat/completions \
+          -H "Content-Type: application/json" \
+          -d '{
+            "model": "local",
+            "messages": [{"role": "user", "content": "Hello!"}]
+          }'
+        ```
+
+        `llama-server` serves the one model it loaded, so the `model` field is informational.
+      </Step>
+    </Steps>
+  </Tab>
+
+  <Tab title="vLLM">
+    <Steps>
+      <Step title="Install vLLM">
+        vLLM runs on Linux with a supported GPU. Install it into a fresh virtual environment:
+
+        ```bash
+        python -m venv .venv && source .venv/bin/activate
+        pip install vllm
+        ```
+
+        Or use the official Docker image `vllm/vllm-openai`.
+      </Step>
+
+      <Step title="Serve a model">
+        ```bash
+        vllm serve Qwen/Qwen2.5-7B-Instruct \
+          --port 8000 \
+          --max-model-len 8192 \
+          --api-key "$LOCAL_API_KEY"
+        ```
+
+        For models that span several GPUs, add `--tensor-parallel-size 2` (or the number of GPUs). Gated models such as Llama require a Hugging Face token in `HF_TOKEN`.
+      </Step>
+
+      <Step title="Call the OpenAI-compatible API">
+        ```bash
+        curl http://localhost:8000/v1/chat/completions \
+          -H "Content-Type: application/json" \
+          -H "Authorization: Bearer $LOCAL_API_KEY" \
+          -d '{
+            "model": "Qwen/Qwen2.5-7B-Instruct",
+            "messages": [{"role": "user", "content": "Hello!"}]
+          }'
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+---
+
+## Use one client for local and Venice
+
+Because every endpoint speaks the same API, switching between them only changes the base URL, key, and model ID.
+
+<CodeGroup>
+
+```python Python
+import os
+from openai import OpenAI
+
+local = OpenAI(
+    base_url="http://localhost:11434/v1",
+    api_key="not-needed",  # Ollama ignores the key; vLLM checks it if --api-key is set
+)
+
+venice = OpenAI(
+    base_url="https://api.venice.ai/api/v1",
+    api_key=os.environ["VENICE_API_KEY"],
+)
+
+def chat(prompt: str, heavy: bool = False) -> str:
+    client, model = (venice, "venice-uncensored") if heavy else (local, "llama3.1:8b")
+    response = client.chat.completions.create(
+        model=model,
+        messages=[{"role": "user", "content": prompt}],
+    )
+    return response.choices[0].message.content
+
+print(chat("Classify this ticket: 'Can't log in after reset'"))
+print(chat("Draft a migration plan from MySQL to Postgres", heavy=True))
+```
+
+```typescript TypeScript
+import OpenAI from "openai";
+
+const local = new OpenAI({
+  baseURL: "http://localhost:11434/v1",
+  apiKey: "not-needed",
+});
+
+const venice = new OpenAI({
+  baseURL: "https://api.venice.ai/api/v1",
+  apiKey: process.env.VENICE_API_KEY,
+});
+
+async function chat(prompt: string, heavy = false) {
+  const [client, model] = heavy
+    ? [venice, "venice-uncensored"]
+    : [local, "llama3.1:8b"];
+  const response = await client.chat.completions.create({
+    model,
+    messages: [{ role: "user", content: prompt }],
+  });
+  return response.choices[0].message.content;
+}
+
+console.log(await chat("Classify this ticket: 'Can't log in after reset'"));
+console.log(await chat("Draft a migration plan from MySQL to Postgres", true));
+```
+
+</CodeGroup>
+
+<Note>
+Replace the Venice model ID with any text model from the [model catalog](/models/text). You can also fall back to Venice automatically when the local server is unreachable or overloaded by catching connection errors from the local client.
+</Note>
+
+---
+
+## Secure your server
+
+Local inference servers have little or no authentication by default.
+
+<Warning>
+Do not expose an inference port directly to the internet. Anyone who can reach it can use your GPUs and read what the model returns.
+</Warning>
+
+- **Keep it on localhost.** Ollama binds to `127.0.0.1` by default. Only set `OLLAMA_HOST=0.0.0.0` on a trusted network.
+- **Require a key.** Start `vllm serve` or `llama-server` with `--api-key`, and keep the key in an environment variable.
+- **Put a reverse proxy in front** (Caddy, Nginx, or Traefik) for TLS, authentication, and rate limits when other machines need access.
+- **Use a private network** such as Tailscale or WireGuard instead of opening firewall ports.
+
+---
+
+## Check the license
+
+"Open-weight" does not always mean unrestricted. Before shipping a self-hosted model in a product, read its license on the model card:
+
+- **Apache 2.0 / MIT** (for example many Qwen and Mistral releases): broad commercial use
+- **Community licenses** (for example Llama): commercial use with conditions, such as user-count thresholds and attribution
+- **Research or non-commercial licenses:** not permitted for commercial products
+
+---
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Out of memory when loading the model">
+    Use a smaller quantization (for example `Q4_K_M` instead of `Q8_0`), reduce the context length (`-c` in llama.cpp, `--max-model-len` in vLLM), or choose a smaller model. In vLLM, `--gpu-memory-utilization 0.85` leaves headroom for other processes.
+  </Accordion>
+
+  <Accordion title="Generation is very slow">
+    The model is likely running on the CPU. In llama.cpp, confirm you built with GPU support and pass `-ngl 99`. With Ollama, run `ollama ps` to see whether the model is on the GPU or split between GPU and CPU.
+  </Accordion>
+
+  <Accordion title="Tool calls or JSON output are unreliable">
+    Smaller models follow schemas less consistently. Use an instruct model that supports tool calling, enable the runtime's structured output or grammar support, or route those requests to a larger model on Venice. See [Function Calling](/guides/features/function-calling) and [Structured Responses](/guides/features/structured-responses).
+  </Accordion>
+
+  <Accordion title="Connection refused from another machine or container">
+    The server is bound to localhost. Bind to a reachable interface (`OLLAMA_HOST`, `--host 0.0.0.0`) only on a trusted network, and add authentication as described above. From Docker on macOS or Windows, use `host.docker.internal` instead of `localhost`.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Jan AI" icon="device-desktop" href="/guides/integrations/jan-ai">
+    Run local models and Venice side by side in a desktop app
+  </Card>
+  <Card title="OpenAI Migration" icon="arrows-exchange" href="/guides/getting-started/openai-migration">
+    Move existing OpenAI-compatible code to Venice
+  </Card>
+</CardGroup>
